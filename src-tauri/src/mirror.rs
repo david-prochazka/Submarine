@@ -390,6 +390,9 @@ async fn sftp_download_file(
             return Err(format!("local write: {}", e));
         }
     }
+    // Closed, not dropped: a dropped handle stays counted as open
+    // (crate::close_remote_file), and a mirror reads many files.
+    crate::close_remote_file(handle).await;
     // Propagate flush errors. Earlier this silently swallowed them with
     // `.ok()`, which combined with the next-line set_file_mtime call
     // produced a partial file stamped with the remote mtime — invisible
@@ -522,12 +525,15 @@ async fn sftp_sha256(sftp: &SftpSession, remote: &str) -> Result<[u8; 32], Strin
         .map_err(|e| format!("sftp open {}: {}", remote, e))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = h.read(&mut buf).await.map_err(|e| format!("sftp read: {}", e))?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finalize().into())
+    let read = loop {
+        match h.read(&mut buf).await {
+            Ok(0) => break Ok(()),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) => break Err(format!("sftp read: {}", e)),
+        }
+    };
+    crate::close_remote_file(h).await;
+    read.map(|()| hasher.finalize().into())
 }
 
 async fn compare_files(

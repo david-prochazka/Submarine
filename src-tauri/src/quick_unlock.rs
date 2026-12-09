@@ -97,7 +97,7 @@ fn read_file(path: &std::path::Path) -> Option<SealedFile> {
 
 /// What a vault file says about its salt.
 #[derive(Debug, PartialEq, Eq)]
-enum VaultSalt {
+pub(crate) enum VaultSalt {
     Salt([u8; SALT_LEN]),
     /// No vault there: no file, or not a vault.
     Gone,
@@ -128,7 +128,7 @@ fn salt_in(path: &std::path::Path) -> VaultSalt {
     }
 }
 
-fn vault_salt(app: &tauri::AppHandle, name: &str) -> VaultSalt {
+pub(crate) fn vault_salt(app: &tauri::AppHandle, name: &str) -> VaultSalt {
     match crate::profile_path(app, name) {
         Ok(path) => salt_in(&path),
         Err(_) => VaultSalt::Gone,
@@ -198,6 +198,32 @@ pub async fn quick_unlock_status(app: tauri::AppHandle, name: String) -> Result<
     }
 }
 
+/// The open profile's name, vault key and salt, once `password` is shown to
+/// be its password and the vault on disk is the open one. What turning on
+/// quick unlock, or remembering the login (remember_login.rs), asks first.
+pub(crate) async fn open_profile_key(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, DbState>,
+    password: String,
+) -> Result<(String, Zeroizing<[u8; 32]>, [u8; SALT_LEN]), String> {
+    let password = Zeroizing::new(password);
+    let name = state.active_profile.lock().map_err(|_| "[STATE] LOCK_FAILED_PROFILE")?.clone().ok_or("[STATE] NO_PROFILE_SELECTED")?;
+    let key = state.master_key.lock().map_err(|_| "[STATE] LOCK_FAILED")?.clone().ok_or("[STATE] LOCKED")?;
+    let salt: [u8; SALT_LEN] = (*state.salt.lock().map_err(|_| "[STATE] LOCK_FAILED")?).ok_or("[STATE] LOCKED")?;
+    let derived = tokio::task::spawn_blocking(move || crate::derive_key(&password, &salt))
+        .await
+        .map_err(|e| format!("[CRYPTO] KDF_JOIN: {e}"))??;
+    let derived = Zeroizing::new(derived);
+    if !ct_eq(derived.as_ref(), key.as_ref()) {
+        return Err("[QUICK_UNLOCK] WRONG_PASSWORD".into());
+    }
+    if vault_salt(app, &name) != VaultSalt::Salt(salt) {
+        // The open vault isn't the one on disk (not saved yet): nothing to seal against.
+        return Err("[QUICK_UNLOCK] NOT_SAVED".into());
+    }
+    Ok((name, key, salt))
+}
+
 /// Turns it on for the open profile. Takes its password again, so a profile
 /// left open can't be set to open with somebody else's finger.
 #[tauri::command]
@@ -205,24 +231,7 @@ pub async fn quick_unlock_enable(app: tauri::AppHandle, state: tauri::State<'_, 
     if METHOD.is_empty() {
         return Err(UNAVAILABLE.into());
     }
-    let password = Zeroizing::new(password);
-    let name = state.active_profile.lock().map_err(|_| "[STATE] LOCK_FAILED_PROFILE")?.clone().ok_or("[STATE] NO_PROFILE_SELECTED")?;
-    let key = state.master_key.lock().map_err(|_| "[STATE] LOCK_FAILED")?.clone().ok_or("[STATE] LOCKED")?;
-    let salt: [u8; SALT_LEN] = (*state.salt.lock().map_err(|_| "[STATE] LOCK_FAILED")?).ok_or("[STATE] LOCKED")?;
-    let derived = {
-        let salt = salt;
-        tokio::task::spawn_blocking(move || crate::derive_key(&password, &salt))
-            .await
-            .map_err(|e| format!("[CRYPTO] KDF_JOIN: {e}"))??
-    };
-    let derived = Zeroizing::new(derived);
-    if !ct_eq(derived.as_ref(), key.as_ref()) {
-        return Err("[QUICK_UNLOCK] WRONG_PASSWORD".into());
-    }
-    if vault_salt(&app, &name) != VaultSalt::Salt(salt) {
-        // The open vault isn't the one on disk (not saved yet): nothing to seal against.
-        return Err("[QUICK_UNLOCK] NOT_SAVED".into());
-    }
+    let (name, key, salt) = open_profile_key(&app, &state, password).await?;
 
     // What is set up now stays until the new one is in place: a prompt the
     // user cancels, or a write that fails, must not turn it off.

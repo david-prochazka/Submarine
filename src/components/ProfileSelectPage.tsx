@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle, ArrowBigUp, ArrowUpCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, CloudOff, Download,
-  Eye, EyeOff, Fingerprint, Github, HardDrive, Loader2, MoreHorizontal, Plus, RefreshCw, ShieldCheck, Trash2, Upload, X,
+  Eye, EyeOff, Fingerprint, Github, HardDrive, Loader2, Unlock, MoreHorizontal, Plus, RefreshCw, ShieldCheck, Trash2, Upload, X,
 } from "lucide-react";
 import CloudPanel from "./CloudPanel";
 import { CloudConfigView, hostOf } from "./SyncServerSetting";
@@ -51,7 +51,7 @@ const REPO_URL = "https://github.com/SinaXhpm/Submarine";
 interface Row { name: string; local: boolean; cloud: CloudProfile | null; }
 
 // What the page is busy with. One action at a time.
-type Pending = "unlock" | "quick" | "create" | "import" | "get" | "work";
+type Pending = "unlock" | "quick" | "remembered" | "create" | "import" | "get" | "work";
 
 // The profile opened last on this device is the one picked when the page
 // opens. Only its name is kept, which this page shows anyway. Storage can be
@@ -328,12 +328,29 @@ const ProfileSelectPage = ({ onUnlocked, afterLock = false }: Props) => {
   // closing that prompt leaves the password.
   const [quick, setQuick] = useState<{ name: string; method: string } | null>(null);
   const autoQuickTried = useRef(afterLock);
+  // Remembered login (remember_login.rs): the profile's key is kept on this
+  // device, so it opens with no prompt at all. `offered`: this device can do
+  // it; `on`: the profile it is on for; `tick`: the box under the password.
+  // It goes first: a profile that opens by itself asks for no finger.
+  const [remember, setRemember] = useState<{ offered: boolean; on: string | null; tick: boolean }>({ offered: false, on: null, tick: false });
   useEffect(() => {
     let live = true;
     const name = selected;
     setQuick(null);
+    setRemember((r) => ({ ...r, on: null, tick: false }));
     if (!name) return;
     (async () => {
+      try {
+        const offered = await invoke<boolean>("remember_login_support");
+        const on = offered && await invoke<boolean>("remember_login_status", { name });
+        if (!live) return;
+        setRemember({ offered, on: on ? name : null, tick: on });
+        if (on && !autoQuickTried.current && name === lastProfile()) {
+          autoQuickTried.current = true;
+          void rememberedUnlock(name);
+          return;
+        }
+      } catch { /* the password still works */ }
       try {
         const support = await invoke<{ method: string | null; ready: boolean }>("quick_unlock_support");
         if (!support.method || !support.ready) return;
@@ -369,6 +386,28 @@ const ProfileSelectPage = ({ onUnlocked, afterLock = false }: Props) => {
         setQuick(null);
         setUnlockError("Quick unlock no longer fits this profile here. Unlock with the password, then turn it on again.");
       } else {
+        setUnlockError(cleanErr(e));
+      }
+      requestAnimationFrame(() => passwordInputRef.current?.focus());
+      return;
+    }
+    rememberProfile(name);
+    onUnlocked(name);
+  };
+
+  const rememberedUnlock = async (name: string) => {
+    if (busy) return;
+    autoQuickTried.current = true;
+    setPending("remembered"); setUnlockError(null);
+    try {
+      await invoke("remember_login_unlock", { name });
+    } catch (e) {
+      const raw = String(e);
+      setPending(null);
+      if (raw.includes("[QUICK_UNLOCK] STALE")) {
+        setRemember((r) => ({ ...r, on: null, tick: false }));
+        setUnlockError("The remembered login no longer fits this profile here. Unlock with the password.");
+      } else if (!raw.includes("[QUICK_UNLOCK] CANCELLED")) {
         setUnlockError(cleanErr(e));
       }
       requestAnimationFrame(() => passwordInputRef.current?.focus());
@@ -450,6 +489,15 @@ const ProfileSelectPage = ({ onUnlocked, afterLock = false }: Props) => {
         el?.select();
       });
       return;
+    }
+    // The box under the password, now that the password is known to be
+    // right. A failure here doesn't keep the profile shut: its settings show
+    // whether it is on.
+    if (remember.offered && remember.tick !== (remember.on === name)) {
+      await (remember.tick
+        ? invoke("remember_login_enable", { password })
+        : invoke("remember_login_disable", { name })
+      ).catch(() => {});
     }
     // No reset after this: the page goes away, and the button stays busy
     // until it does.
@@ -903,6 +951,38 @@ const ProfileSelectPage = ({ onUnlocked, afterLock = false }: Props) => {
                 </span>
               )}
             </div>
+            {remember.offered && (
+              <label className="mt-3 flex w-full cursor-pointer select-none items-start gap-2 text-[12px] text-muted">
+                <input
+                  type="checkbox"
+                  checked={remember.tick}
+                  onChange={(e) => setRemember((r) => ({ ...r, tick: e.target.checked }))}
+                  disabled={busy}
+                  className="mt-px h-4 w-4 shrink-0 accent-primary"
+                />
+                <span>
+                  Remember me on this Mac
+                  {remember.tick && (
+                    <span className="block text-[11.5px] leading-4 text-subtle">
+                      The profile then opens without its password for anyone using your Mac account.
+                    </span>
+                  )}
+                </span>
+              </label>
+            )}
+            {remember.on === selected && (
+              <button
+                type="button"
+                onClick={() => void rememberedUnlock(selected)}
+                disabled={busy}
+                className="btn mt-5 h-9 gap-2 px-4"
+              >
+                {pending === "remembered"
+                  ? <Loader2 size={16} aria-hidden className="animate-spin" />
+                  : <Unlock size={16} aria-hidden className="text-primary" />}
+                Open without the password
+              </button>
+            )}
             {quick?.name === selected && (
               <button
                 type="button"

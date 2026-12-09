@@ -6,7 +6,7 @@ import {
   Folder, File, ArrowUp, RefreshCw, Trash2, Edit3, Shield,
   X, ChevronUp, ChevronDown, ChevronRight, History, Plus, MoreVertical, FolderSearch, FolderPlus,
   Download, Upload, ExternalLink, Move, CheckSquare, MinusSquare, Square, Search, Link2, Copy, Bookmark,
-  Archive, PackageOpen,
+  Archive, PackageOpen, Eye,
 } from "lucide-react";
 import { FileEntry, FileProvider } from "../fs/types";
 import {
@@ -20,6 +20,8 @@ import { IS_ANDROID, IS_WINDOWS } from "../util/platform";
 import { nameFilterMatcher } from "../util/nameFilter";
 import { BOOKMARKS_MAX, readBookmarks, writeBookmarks } from "../util/sftpBookmarks";
 import { useModalDialog } from "../ui/modalDialog";
+import { formatRights, formatSize, formatTime } from "../fs/format";
+import FilePreview, { PreviewMove } from "./FilePreview";
 
 // Batch overwrite state shared across items in a single download/upload run.
 // Once the user picks "Overwrite all" or "Skip all" the kind is sticky and we
@@ -259,6 +261,9 @@ const COMPARE_ROW: Record<CompareMark, string> = {
   older: "border-zinc-500 bg-white/[0.03]",
 };
 
+// A folder's own name, for its bookmark in the bar; a root keeps its path.
+const folderName = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+
 // The format last picked in the archive dialog, one per side: `zip` is a
 // good default on the desktop, `tar.gz` on a server, where `zip` is often
 // missing.
@@ -304,8 +309,8 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
   // when navigation succeeds.
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [recentOpen, setRecentOpen] = useState(false);
-  // Bookmarked folders: the star at the end of the path box, and their own
-  // part of the Recent list. Kept on this device (util/sftpBookmarks).
+  // Bookmarked folders: the bar under the path, and their own part of the
+  // Recent list. Kept on this device (util/sftpBookmarks).
   const [bookmarks, setBookmarks] = useState<string[]>(() => (bookmarksKey ? readBookmarks(bookmarksKey) : []));
   useEffect(() => { setBookmarks(bookmarksKey ? readBookmarks(bookmarksKey) : []); }, [bookmarksKey]);
   const [entries, setEntries] = useState<FileEntry[]>([]);
@@ -323,7 +328,7 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
   };
   // Selection mode: the rows show selection boxes, and a plain click adds or
   // removes a row instead of selecting just that one. Entered by Ctrl/⌘-click,
-  // a Shift range, Ctrl+A, Space, "Select" in a row's menu (on a touch screen
+  // a Shift range, Ctrl+A, Ctrl/⌘+Space, "Select" in a row's menu (on a touch screen
   // a long press opens it) or "Select more" on the selection bar. Left once
   // nothing is selected (Esc, a click on empty space, the bar's Clear).
   const [selectMode, setSelectMode] = useState(false);
@@ -356,6 +361,9 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry } | null>(null);
+  // Quick Look (FilePreview): the path of the row it shows, so a refresh
+  // keeps it open.
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
   // `orig`: the mode and owner the Properties dialog opened with, so Save
   // only sends what the user changed.
   // "archive": v1 is the name without its extension, v2 the format, `items`
@@ -450,31 +458,6 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
   useEffect(() => () => {
     if (notifyTimerRef.current !== null) window.clearTimeout(notifyTimerRef.current);
   }, []);
-
-  const formatRights = (isDir: boolean, perm?: number, isSymlink?: boolean) => {
-    const kind = isSymlink ? "l" : isDir ? "d" : "-";
-    if (perm === undefined) return kind + "---------";
-    const r = (v: number) => (v & 4 ? "r" : "-");
-    const w = (v: number) => (v & 2 ? "w" : "-");
-    const x = (v: number) => (v & 1 ? "x" : "-");
-    const u = (perm >> 6) & 7, g = (perm >> 3) & 7, o = perm & 7;
-    return kind + r(u) + w(u) + x(u) + r(g) + w(g) + x(g) + r(o) + w(o) + x(o);
-  };
-
-  const formatTime = (ts?: number) => {
-    if (!ts) return "-";
-    const d = new Date(ts * 1000);
-    const pad = (n: number) => n.toString().padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-
-  const formatSize = (bytes: number) => {
-    if (!bytes) return "0 B";
-    const k = 1024;
-    const sizes = ["B", "KB", "MB", "GB", "TB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-  };
 
   // ---- listing / navigation ---------------------------------------------------
 
@@ -1517,7 +1500,8 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
   // The list takes the focus when it is clicked or tabbed to. Then:
   //   ↑ ↓ Home End PgUp PgDn  move; outside selection mode the selection
   //                           moves along. Shift extends it, Ctrl/⌘ moves alone
-  //   Space                   start selection mode / add or remove the row
+  //   Space                   Quick Look; in selection mode, add or remove the row
+  //   Ctrl/⌘+Space            start selection mode / add or remove the row
   //   Enter                   open             Backspace, Alt+↑  up a folder
   //   Delete (⌘⌫)             delete           F2                rename
   //   Ctrl/⌘+A                select all       Esc               clear it
@@ -1614,9 +1598,11 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
       case " ":
         if (typing && !ctrl) { typeAhead(" ", at); break; }
         if (!current) break;
+        // A held Space must not open the preview again as soon as it closes.
+        if (!ctrl && !inMode) { if (!e.repeat) openPreview(current); break; }
         setCursor(current.path);
         setKeyNav(true);
-        if (ctrl || inMode) {
+        if (inMode) {
           toggleRow(current.path);
         } else {
           setSelected(new Set([...selected, current.path]));
@@ -1632,6 +1618,45 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
     }
     e.preventDefault();
     e.stopPropagation();
+  };
+
+  // ---- Quick Look -------------------------------------------------------------
+  // The row previewed is the keyboard's row: ↑/↓ in the preview move the
+  // cursor the way they do in the list, and the preview follows. It closes
+  // when its row is gone (deleted, filtered out), the folder changes or the
+  // session drops.
+  const previewEntry = previewPath ? sortedEntries.find((e) => e.path === previewPath) ?? null : null;
+  useEffect(() => {
+    if (previewPath && (!previewEntry || disabled)) setPreviewPath(null);
+  }, [previewPath, previewEntry, disabled]);
+  useEffect(() => { setPreviewPath(null); }, [currentPath]);
+
+  const openPreview = (entry: FileEntry) => {
+    setContextMenu(null);
+    setCursor(entry.path);
+    setPreviewPath(entry.path);
+  };
+  // Back in the list, on the row last previewed.
+  const closePreview = () => {
+    if (previewPath) setCursor(previewPath);
+    setKeyNav(true);
+    setPreviewPath(null);
+    dropTargetRef.current?.focus({ preventScroll: true });
+  };
+  const movePreview = (to: PreviewMove) => {
+    const at = sortedEntries.findIndex((e) => e.path === previewPath);
+    if (at < 0) return;
+    const index = to === "Home" ? 0 : to === "End" ? sortedEntries.length - 1 : at + (to === "ArrowDown" ? 1 : -1);
+    const next = sortedEntries[Math.max(0, Math.min(sortedEntries.length - 1, index))];
+    moveCursor(sortedEntries.indexOf(next), { shiftKey: false, ctrlKey: false, metaKey: false });
+    setPreviewPath(next.path);
+  };
+  // Open (Enter): a folder opens in the pane, a file in its app (openEntry),
+  // which Android doesn't have.
+  const openFromPreview = (entry: FileEntry) => {
+    if (!entry.isDir && (IS_ANDROID || entry.brokenLink)) return;
+    closePreview();
+    openEntry(entry);
   };
 
   const toggleSort = (col: SortColumn) =>
@@ -1947,19 +1972,6 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
             </div>
           )}
         </div>
-        {bookmarksKey && (
-          <button
-            type="button"
-            onClick={() => toggleBookmark(currentPath)}
-            disabled={!currentPath}
-            title={currentBookmarked ? "Remove this folder's bookmark" : "Bookmark this folder"}
-            aria-label="Bookmark this folder"
-            aria-pressed={currentBookmarked}
-            className={`icon-btn w-6 h-6 ${currentBookmarked ? "text-amber-400 hover:text-amber-300" : ""}`}
-          >
-            <Bookmark size={13} fill={currentBookmarked ? "currentColor" : "none"} />
-          </button>
-        )}
         <button
           type="button"
           onClick={() => setRecentOpen((p) => !p)}
@@ -2005,6 +2017,59 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
           </div>
         )}
       </div>
+
+      {/* Bookmarks bar: this pane's bookmarked folders, one click away.
+          The button at its start adds or removes the folder open now. */}
+      {bookmarksKey && (
+        <div role="group" aria-label={`${provider.label} bookmarks`} className="shrink-0 h-7 flex items-center gap-0.5 px-1.5 border-b border-white/[0.075] bg-panel text-[12px]">
+          <button
+            type="button"
+            onClick={() => toggleBookmark(currentPath)}
+            disabled={!currentPath}
+            title={currentBookmarked ? "Remove this folder's bookmark" : "Bookmark this folder"}
+            aria-label="Bookmark this folder"
+            aria-pressed={currentBookmarked}
+            className={`icon-btn w-6 h-6 ${currentBookmarked ? "text-amber-400 hover:text-amber-300" : ""}`}
+          >
+            <Bookmark size={13} fill={currentBookmarked ? "currentColor" : "none"} />
+          </button>
+          {bookmarks.length === 0 ? (
+            <span className="px-1 truncate text-zinc-500">Bookmark a folder to keep it here</span>
+          ) : (
+            <div
+              onWheel={(e) => { if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY; }}
+              className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar"
+            >
+              {bookmarks.map((p) => (
+                <span
+                  key={p}
+                  className={`group/bm shrink-0 flex items-center rounded-[5px] ${p === currentPath ? "bg-white/[0.08] text-white" : "text-zinc-400 hover:bg-white/5 hover:text-white"}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => fetch(p)}
+                    title={p}
+                    aria-current={p === currentPath ? "location" : undefined}
+                    className="flex items-center gap-1 h-[22px] max-w-[160px] pl-1.5"
+                  >
+                    <Folder size={12} className="text-primary shrink-0" aria-hidden="true" />
+                    <span className="truncate">{folderName(p)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleBookmark(p)}
+                    title="Remove the bookmark"
+                    aria-label={`Remove the bookmark for ${p}`}
+                    className="w-4 h-[22px] flex items-center justify-center text-zinc-500 opacity-0 hover:text-white focus-visible:opacity-100 group-hover/bm:opacity-100"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filter row, opened from the magnifier beside the path. Lets the
           user trim the rendered list by name without touching sort or the
@@ -2072,7 +2137,7 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
             <button
               type="button"
               onClick={() => setSelectMode(true)}
-              title="Add rows with a click (Ctrl+click, Shift+click and Space do it too)"
+              title="Add rows with a click (Ctrl+click, Shift+click and Ctrl+Space do it too)"
               className="btn btn-sm btn-ghost"
             >
               <CheckSquare size={12} /> Select more
@@ -2302,6 +2367,12 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
 
           {/* Primary actions: open a folder or a local file, send what is
               selected to the other pane, live-edit a remote file. */}
+          {!multi && (
+            <button onClick={() => openPreview(contextMenu.entry)}
+              className="w-full flex items-center gap-2 h-7 px-2 rounded-md hover:bg-white/[0.06] text-left">
+              <Eye size={14} className="text-zinc-400" /><span>Quick look</span>
+            </button>
+          )}
           {!multi && contextMenu.entry.isDir && (
             <button onClick={() => { setContextMenu(null); fetch(contextMenu.entry.path); }}
               className="w-full flex items-center gap-2 h-7 px-2 rounded-md hover:bg-white/[0.06] text-left">
@@ -2448,6 +2519,15 @@ const FilePanel = forwardRef<FilePanelHandle, FilePanelProps>(({
       })(),
         document.body
       )}
+
+      <FilePreview
+        entry={disabled ? null : previewEntry}
+        provider={provider}
+        canOpenFiles={!IS_ANDROID}
+        onOpen={openFromPreview}
+        onMove={movePreview}
+        onClose={closePreview}
+      />
 
       {/* Modal */}
       {modal && (

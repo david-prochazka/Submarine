@@ -43,7 +43,7 @@ private func wrappingKey(_ secret: SharedSecret, _ peer: Data) -> SymmetricKey {
 /// Asks for Touch ID and gives back the checked context, or a code.
 private func authenticate(_ reason: String) -> (LAContext?, Int32, String) {
     let ctx = LAContext()
-    ctx.localizedFallbackTitle = "Use Password"
+    ctx.localizedFallbackTitle = ""
     var canErr: NSError?
     guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr) else {
         return (nil, UNAVAILABLE, canErr?.localizedDescription ?? "Touch ID isn't available")

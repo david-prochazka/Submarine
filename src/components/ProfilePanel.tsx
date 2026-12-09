@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useConfirm, useTextPrompt } from "../ui/confirm";
 import QuickUnlockCard from "./QuickUnlockCard";
+import RememberLoginCard from "./RememberLoginCard";
 import { RoleBadge, roleBlurb } from "./shareRoles";
 import { hostOf } from "./SyncServerSetting";
 
@@ -354,6 +355,7 @@ export default function ProfilePanel({ onSync, syncing, lastSyncLabel, autoSync,
 
       {/* ---- Quick unlock on this device (#166) ---- */}
       {st?.profile && <QuickUnlockCard profile={st.profile} card={card} label={label} />}
+      {st?.profile && <RememberLoginCard profile={st.profile} card={card} />}
 
       {/* ---- Cloud + sync ---- */}
       <section className={card}>

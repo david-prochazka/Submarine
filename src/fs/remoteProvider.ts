@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FileEntry, ListResult, RemoteFileProvider } from "./types";
+import type { PreviewResult } from "./preview";
 
 // SFTP provider. Wraps the existing `sftp_*` Tauri commands behind the
 // `FileProvider` interface so the same `FilePanel` UI can drive either side.
@@ -101,6 +102,10 @@ export function createRemoteProvider(sessionId: string): RemoteFileProvider {
 
     async extract(dir, name, folder, jobId) {
       return await invoke<string | null>("sftp_extract", { sessionId, dir, name, folder, jobId });
+    },
+
+    async preview(path, kind, jobId) {
+      return await invoke<PreviewResult>("sftp_preview", { sessionId, path, kind, jobId });
     },
   };
 }

@@ -8,7 +8,7 @@ app window only.
 
 | File | Shot |
 |---|---|
-| `hero.png` | A terminal session with Files docked beside it (Local above Remote). |
+| `hero.png` | A terminal session with Files docked beside it (Remote above Local). |
 | `servers.png` | A folder in Servers: a sub-folder tile and server cards, one connected. |
 | `palette.png` | The command palette with a short query matching a few servers. |
 | `tunnels.png` | The Tunnels tool with a local, a remote and a dynamic forward running. |

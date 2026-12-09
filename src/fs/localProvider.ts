@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FileEntry, ListResult, LocalFileProvider } from "./types";
 import { localParent } from "./localPath";
+import type { PreviewResult } from "./preview";
 
 // Local filesystem provider. All paths are OS-native (backslashes on Windows,
 // forward slashes elsewhere). Backed by the small set of `local_*` Tauri
@@ -107,6 +108,10 @@ export function createLocalProvider(): LocalFileProvider {
 
     async extract(dir, name, folder, jobId) {
       return await invoke<string | null>("local_extract", { dir, name, folder, jobId });
+    },
+
+    async preview(path, kind, jobId) {
+      return await invoke<PreviewResult>("local_preview", { path, kind, jobId });
     },
   };
 }

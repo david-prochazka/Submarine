@@ -7,6 +7,7 @@
 // directly to disk instead of round-tripping through a JS `Uint8Array`).
 
 import type { ArchiveFormat } from "./archive";
+import type { PreviewRequest, PreviewResult } from "./preview";
 
 export interface FileEntry {
   name: string;
@@ -77,6 +78,14 @@ export interface FileProvider {
    * `folder` are single names; the backend refuses anything else.
    */
   extract(dir: string, name: string, folder: string | null, jobId: string): Promise<string | null>;
+
+  // ---- preview -------------------------------------------------------------
+  /**
+   * What Quick Look shows of the file at `path` (fs/preview). Rejects with
+   * `TOO_LARGE:<limit in bytes>` for a file over the limit, with "CANCELLED"
+   * once `jobId` is cancelled (`cancelArchiveJob`), else with a message.
+   */
+  preview(path: string, kind: PreviewRequest, jobId: string): Promise<PreviewResult>;
 }
 
 /** Remote provider carries the SSH session id so transfer.ts can target it. */

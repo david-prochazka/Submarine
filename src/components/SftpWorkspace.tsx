@@ -56,14 +56,14 @@ interface SftpWorkspaceProps {
   /** Where the layout and Compare controls go: the tool's header. Without one they get a bar of their own. */
   headerSlot?: HTMLElement | null;
 }
-// "split" is Local above Remote; the name predates "side" and stays because
+// "split" is Remote above Local; the name predates "side" and stays because
 // it is what earlier versions saved.
 type FilesLayout = "tabs" | "split" | "side";
 type FilesSide = "local" | "remote";
 
 const LAYOUT_OPTIONS: { id: FilesLayout; title: string; Icon: typeof Rows }[] = [
   { id: "side", title: "Side by side", Icon: Columns },
-  { id: "split", title: "Local above Remote", Icon: Rows },
+  { id: "split", title: "Remote above Local", Icon: Rows },
   { id: "tabs", title: "One at a time", Icon: LayoutPanelTop },
 ];
 
@@ -500,7 +500,7 @@ const SftpWorkspace = ({ sessionId, disabled = false, serverId = 0, mirrorsConfi
     <div className="flex items-center gap-1.5">
       {shownLayout === "tabs" && (
         <div className="seg" role="group" aria-label="Side">
-          {(["local", "remote"] as const).map((side) => (
+          {(["remote", "local"] as const).map((side) => (
             <button key={side} type="button" className="seg-item" aria-pressed={activeSide === side} onClick={() => setActiveSidePersisted(side)}>
               {side === "local" ? "Local" : "Remote"}
             </button>
@@ -590,32 +590,6 @@ const SftpWorkspace = ({ sessionId, disabled = false, serverId = 0, mirrorsConfi
               ? "flex-1 min-h-0 border-b border-white/[0.14]"
               : shownLayout === "side"
                 ? "flex-1 min-w-0 min-h-0 border-r border-white/[0.14]"
-                : activeSide === "local" ? "flex-1 min-h-0" : "hidden"
-          }>
-            <FilePanel
-              ref={localRef}
-              provider={localProvider}
-              subtitle={LOCAL_NAME}
-              // The local pane also needs sessionId: its Upload button runs
-              // sftp_upload_file / sftp_upload_dir on this session.
-              sessionId={sessionId}
-              disabled={disabled}
-              onDragMove={handleDragMove}
-              initialPath={savedDirsRef.current.local}
-              onPathChange={(p) => saveDir("local", p)}
-              getOppositeDir={() => remoteRef.current?.currentDir()}
-              onTransferred={() => remoteRef.current?.refresh()}
-              bookmarksKey={bookmarkKeyFor("local")}
-              onEntriesChange={setLocalEntries}
-              compareWith={compareOn ? remoteEntries : null}
-              hideSame={hideSame}
-            />
-          </div>
-          <div className={
-            shownLayout === "split"
-              ? "flex-1 min-h-0"
-              : shownLayout === "side"
-                ? "flex-1 min-w-0 min-h-0"
                 : activeSide === "remote" ? "flex-1 min-h-0" : "hidden"
           }>
             <FilePanel
@@ -637,6 +611,32 @@ const SftpWorkspace = ({ sessionId, disabled = false, serverId = 0, mirrorsConfi
               headerNote={elevationNote}
               rootMode={elevation.elevated || rootByLogin}
               archiveOff={elevation.elevated ? "Archive and extract aren't available in root mode: they run as the login user, not through sudo" : undefined}
+            />
+          </div>
+          <div className={
+            shownLayout === "split"
+              ? "flex-1 min-h-0"
+              : shownLayout === "side"
+                ? "flex-1 min-w-0 min-h-0"
+                : activeSide === "local" ? "flex-1 min-h-0" : "hidden"
+          }>
+            <FilePanel
+              ref={localRef}
+              provider={localProvider}
+              subtitle={LOCAL_NAME}
+              // The local pane also needs sessionId: its Upload button runs
+              // sftp_upload_file / sftp_upload_dir on this session.
+              sessionId={sessionId}
+              disabled={disabled}
+              onDragMove={handleDragMove}
+              initialPath={savedDirsRef.current.local}
+              onPathChange={(p) => saveDir("local", p)}
+              getOppositeDir={() => remoteRef.current?.currentDir()}
+              onTransferred={() => remoteRef.current?.refresh()}
+              bookmarksKey={bookmarkKeyFor("local")}
+              onEntriesChange={setLocalEntries}
+              compareWith={compareOn ? remoteEntries : null}
+              hideSame={hideSame}
             />
           </div>
         </div>

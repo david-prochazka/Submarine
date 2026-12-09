@@ -33,6 +33,7 @@ mod webkit_sandbox;
 mod sftp_remove;
 mod shell_sftp;
 mod archive;
+mod preview;
 mod approvals;
 mod agent_auth;
 mod ssh_config;
@@ -42,6 +43,7 @@ mod known_hosts;
 mod probe;
 mod rdp;
 mod quick_unlock;
+mod remember_login;
 mod rdp_client;
 mod rdp_share;
 mod term_filter;
@@ -5133,6 +5135,7 @@ async fn delete_profile(app_handle: tauri::AppHandle, name: String, state: tauri
     let _ = fs::remove_file(path.with_extension("submarine.tmp"));
     // And its quick unlock on this device (#166), with its Windows Hello key.
     quick_unlock::forget(&app_handle, &name);
+    remember_login::forget(&app_handle, &name);
     Ok(())
 }
 
@@ -18117,6 +18120,7 @@ async fn sftp_download_file(
     use tokio::io::AsyncWriteExt;
     loop {
         if cancel.load(Ordering::Relaxed) {
+            close_remote_file(remote_file).await;
             drop(local_file);
             scrap_temp(&temp_path).await;
             emit_progress(transferred, "cancelled", None);
@@ -18124,11 +18128,11 @@ async fn sftp_download_file(
         }
         let n = match remote_file.read(&mut buf).await {
             Ok(n) => n,
-            Err(e) => { drop(local_file); scrap_temp(&temp_path).await; emit_progress(transferred, "error", Some(e.to_string())); return Err(format!("read: {e}")); }
+            Err(e) => { close_remote_file(remote_file).await; drop(local_file); scrap_temp(&temp_path).await; emit_progress(transferred, "error", Some(e.to_string())); return Err(format!("read: {e}")); }
         };
         if n == 0 { break; }
         if let Err(e) = local_file.write_all(&buf[..n]).await {
-            drop(local_file); scrap_temp(&temp_path).await; emit_progress(transferred, "error", Some(e.to_string())); return Err(format!("write: {e}"));
+            close_remote_file(remote_file).await; drop(local_file); scrap_temp(&temp_path).await; emit_progress(transferred, "error", Some(e.to_string())); return Err(format!("write: {e}"));
         }
         transferred += n as u64;
         // Throttle progress events: each one crosses the IPC boundary, and
@@ -18138,6 +18142,8 @@ async fn sftp_download_file(
             last_report = std::time::Instant::now();
         }
     }
+    // See close_remote_file: a dropped handle stays counted as open.
+    close_remote_file(remote_file).await;
     // tokio's File hands writes to a background thread, so the last chunk's
     // failure (a full disk, say) only shows up here. Without the event the
     // transfer card would stay on "progress" for good.
@@ -18435,6 +18441,7 @@ async fn sftp_download_dir(
 
         loop {
             if cancel.load(Ordering::Relaxed) {
+                close_remote_file(remote_file).await;
                 drop(local_file);
                 scrap(&temp).await;
                 emit_progress(transferred, total_bytes, "cancelled", None);
@@ -18442,7 +18449,7 @@ async fn sftp_download_dir(
             }
             let n = match remote_file.read(&mut buf).await {
                 Ok(n) => n,
-                Err(e) => { drop(local_file); scrap(&temp).await; emit_progress(transferred, total_bytes, "error", Some(format!("read {}: {}", remote_file_path, e))); return Err(format!("read {}: {}", remote_file_path, e)); }
+                Err(e) => { close_remote_file(remote_file).await; drop(local_file); scrap(&temp).await; emit_progress(transferred, total_bytes, "error", Some(format!("read {}: {}", remote_file_path, e))); return Err(format!("read {}: {}", remote_file_path, e)); }
             };
             if n == 0 { break; }
             if let Err(e) = local_file.write_all(&buf[..n]).await {
@@ -18454,6 +18461,9 @@ async fn sftp_download_dir(
                 last_report = std::time::Instant::now();
             }
         }
+        // One handle per file: without the close a big tree runs the
+        // session out of handles (close_remote_file).
+        close_remote_file(remote_file).await;
         // See sftp_download_file: a failed last write surfaces here.
         if let Err(e) = local_file.flush().await {
             drop(local_file); scrap(&temp).await; emit_progress(transferred, total_bytes, "error", Some(format!("flush {}: {}", dest.display(), e))); return Err(format!("flush {}: {}", dest.display(), e));
@@ -19151,6 +19161,17 @@ async fn refuse_if_too_big_to_inline(
     Ok(())
 }
 
+/// Closes a remote file that was only read, and waits for the server's
+/// answer. Dropping it closes it on the server too, but russh-sftp then never
+/// takes it off its count of open handles, and once that count reaches the
+/// limit the server announced (about a thousand on OpenSSH) every open and
+/// every folder listing fails with "Handle limit reached" until the session
+/// is reopened: a folder download of that many files was enough.
+pub(crate) async fn close_remote_file(mut file: russh_sftp::client::fs::File) {
+    use tokio::io::AsyncWriteExt;
+    let _ = file.shutdown().await;
+}
+
 /// Read a remote file whole, up to `SFTP_INLINE_MAX_BYTES`. A server that
 /// under-reported its size (or streams endlessly) is still stopped at the cap
 /// rather than filling memory.
@@ -19162,21 +19183,25 @@ async fn read_remote_capped(
     let mut file = sftp.open(remote_path).await.map_err(|e| format!("Failed to read remote file: {e}"))?;
     let mut data = Vec::new();
     let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
+    let read = loop {
+        let n = match file.read(&mut buf).await {
+            Ok(n) => n,
+            Err(e) => break Err(e.to_string()),
+        };
         if n == 0 {
-            break;
+            break Ok(());
         }
         if data.len() as u64 + n as u64 > SFTP_INLINE_MAX_BYTES {
-            return Err(format!(
+            break Err(format!(
                 "[SFTP] FILE_TOO_LARGE: {} is over {} MB — too large to open or drag here. Download it instead.",
                 remote_path,
                 SFTP_INLINE_MAX_BYTES / (1024 * 1024)
             ));
         }
         data.extend_from_slice(&buf[..n]);
-    }
-    Ok(data)
+    };
+    close_remote_file(file).await;
+    read.map(|()| data)
 }
 
 /// Process-global, UNPREDICTABLE temp root for SFTP live-edit / drag staging,
@@ -20737,7 +20762,7 @@ fn display_path(path: &std::path::Path) -> String {
 /// folder picker or the user's own folder. A relative one (`name`, or on
 /// Windows `G:name` and `\name`) would be resolved against whatever folder the
 /// app happens to run in, so it is refused.
-fn require_full_path(p: &std::path::Path) -> Result<(), String> {
+pub(crate) fn require_full_path(p: &std::path::Path) -> Result<(), String> {
     if p.is_absolute() {
         Ok(())
     } else {
@@ -22175,6 +22200,8 @@ pub fn run() {
             check_db_exists, setup_master_db, persist_vault,
             quick_unlock::quick_unlock_support, quick_unlock::quick_unlock_status, quick_unlock::quick_unlock_enable,
             quick_unlock::quick_unlock_disable, quick_unlock::quick_unlock,
+            remember_login::remember_login_support, remember_login::remember_login_status, remember_login::remember_login_enable,
+            remember_login::remember_login_disable, remember_login::remember_login_unlock,
             probe::resolve_host, probe::test_server_connection,
             list_profiles, cloud_list_sync_profiles, cloud_delete_profile, force_push_profile, select_profile, create_profile, delete_profile, close_profile,
             export_profile, import_profile_pick, import_profile_save, import_profile_bytes,
@@ -22236,6 +22263,7 @@ pub fn run() {
             sftp_download_file, sftp_download_dir, sftp_upload_file, sftp_upload_dir, sftp_cancel_transfer, sftp_open_remote_file,
             sftp_set_elevated, sftp_elevation_status, sftp_login_user, sftp_resolve_owners,
             archive::local_archive, archive::local_extract, archive::sftp_archive, archive::sftp_extract,
+            preview::local_preview, preview::sftp_preview,
             local_open_file, local_open_in_explorer, sftp_prepare_drag,
             monitor_list, monitor_add, monitor_remove, monitor_set_metrics, monitor_set_custom_metrics,
             monitor_resume, monitor_pause, monitor_resume_all, monitor_pause_all,

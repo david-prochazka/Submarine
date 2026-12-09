@@ -9,8 +9,11 @@ fn main() {
 /// Enclave keys have no C API. Built into a static library and linked here.
 fn build_touch_id() {
     use std::process::Command;
-    let src = "macos/TouchID.swift";
-    println!("cargo:rerun-if-changed={src}");
+    // Keychain.swift: the remembered login (remember_login.rs), in the same library.
+    let sources = ["macos/TouchID.swift", "macos/Keychain.swift"];
+    for src in sources {
+        println!("cargo:rerun-if-changed={src}");
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
@@ -30,10 +33,10 @@ fn build_touch_id() {
         .args(["-target", &format!("{arch}-apple-macos10.15"), "-sdk", &sdk])
         .arg("-o")
         .arg(&lib)
-        .arg(src)
+        .args(sources)
         .status()
         .expect("swiftc failed to start");
-    assert!(status.success(), "swiftc failed on {src}");
+    assert!(status.success(), "swiftc failed on {sources:?}");
 
     let toolchain_swift = std::path::Path::new(&swiftc).parent().unwrap().join("../lib/swift/macosx");
     println!("cargo:rustc-link-search=native={}", out.display());

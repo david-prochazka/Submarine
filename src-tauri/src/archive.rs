@@ -51,7 +51,7 @@ const CANCEL_GRACE_SECS: u64 = 20;
 const NAMES_MAX_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Format {
+pub(crate) enum Format {
     Zip,
     Tar,
     TarGz,
@@ -76,7 +76,7 @@ fn format_word(format: Format) -> &'static str {
 }
 
 /// Archive type by file name. Mirrors `archiveKind` in `src/fs/archive.ts`.
-fn format_of_name(name: &str) -> Option<Format> {
+pub(crate) fn format_of_name(name: &str) -> Option<Format> {
     let lower = name.to_lowercase();
     if lower.ends_with(".zip") {
         Some(Format::Zip)
@@ -168,7 +168,7 @@ fn same_local_name(a: &str, b: &str) -> bool {
 type CancelMap = Arc<tokio::sync::Mutex<HashMap<String, Arc<AtomicBool>>>>;
 
 /// Keeps a job's cancel flag in the registry while the job runs.
-struct JobGuard {
+pub(crate) struct JobGuard {
     map: CancelMap,
     id: String,
 }
@@ -195,7 +195,7 @@ impl Drop for JobGuard {
 /// Registers `job_id` and returns its cancel flag. The pane picks the id, so
 /// it can cancel before the call returns. An id that is already in the
 /// registry (another job, or a transfer) is refused, not shared.
-async fn start_job(state: &SshState, job_id: &str) -> Result<(Arc<AtomicBool>, JobGuard), String> {
+pub(crate) async fn start_job(state: &SshState, job_id: &str) -> Result<(Arc<AtomicBool>, JobGuard), String> {
     let id_ok = !job_id.is_empty()
         && job_id.len() <= 64
         && job_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -211,13 +211,13 @@ async fn start_job(state: &SshState, job_id: &str) -> Result<(Arc<AtomicBool>, J
     Ok((flag, JobGuard { map: Arc::clone(&state.transfer_cancels), id: job_id.to_string() }))
 }
 
-fn cancelled() -> String {
+pub(crate) fn cancelled() -> String {
     CANCELLED.to_string()
 }
 
 /// A step's error: `CANCELLED` once the job is cancelled (the step failed
 /// because of it), otherwise the step's own error, prefixed with `what`.
-fn step_err(cancel: &AtomicBool, what: &str, e: impl std::fmt::Display) -> String {
+pub(crate) fn step_err(cancel: &AtomicBool, what: &str, e: impl std::fmt::Display) -> String {
     if cancel.load(Ordering::Relaxed) {
         cancelled()
     } else {
@@ -229,9 +229,9 @@ fn step_err(cancel: &AtomicBool, what: &str, e: impl std::fmt::Display) -> Strin
 
 /// Fails at the next read once the job is cancelled, so a long copy stops
 /// there. The error kind is `Other`: read loops retry `Interrupted`.
-struct CancelRead<'a, R> {
-    inner: R,
-    cancel: &'a AtomicBool,
+pub(crate) struct CancelRead<'a, R> {
+    pub(crate) inner: R,
+    pub(crate) cancel: &'a AtomicBool,
 }
 
 impl<R: Read> Read for CancelRead<'_, R> {
