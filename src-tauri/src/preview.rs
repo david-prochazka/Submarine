@@ -791,7 +791,9 @@ fn parse_in_memory(data: Vec<u8>, plan: Plan, cut: bool, cancel: &AtomicBool) ->
     let reader = std::io::Cursor::new(data);
     match plan {
         Plan::Archive(Format::Zip) => list_zip(reader, cancel),
-        Plan::Archive(format) => list_tar_stream(reader, format, cut, cancel),
+        // Through CancelRead: skipping one huge entry of a tar.gz inflates
+        // all of it, and the listing checks `cancel` only between entries.
+        Plan::Archive(format) => list_tar_stream(CancelRead { inner: reader, cancel }, format, cut, cancel),
         Plan::Document(doc) => document_text(reader, doc, cancel),
         Plan::Bytes | Plan::Text => Err("Nothing to parse".into()),
     }
